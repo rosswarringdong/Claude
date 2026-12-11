@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Two Screens</title>
+<meta name="claude:search" content="A first-person 3D desk scene: you sit looking at two computer monitors in a dark room. The right screen runs a playable Snake game, the left shows a code editor typing out its source with a live terminal log. Move the mouse to look around and click a screen to lean in. Moody monitor glow, retro CRT look, like a cosy desk simulator.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;background:#06070b;overflow:hidden;font-family:ui-monospace,Menlo,Consolas,monospace;color:#cfd6e6}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  #vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 55%,rgba(0,0,0,.55) 100%)}
+  #title{position:fixed;top:14px;left:16px;font-size:12px;letter-spacing:.18em;text-transform:uppercase;opacity:.55;pointer-events:none}
+  #hint{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);font-size:12px;padding:8px 14px;border-radius:999px;background:rgba(10,12,18,.72);border:1px solid rgba(255,255,255,.08);pointer-events:none;white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis;transition:opacity .4s}
+  #mute{position:fixed;top:10px;right:12px;font:inherit;font-size:12px;color:#cfd6e6;background:rgba(10,12,18,.6);border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:6px 10px;cursor:pointer}
+  #mute:hover{background:rgba(30,34,46,.8)}
+  #err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:24px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="vig"></div>
+<div id="title">Two Screens</div>
+<button id="mute" type="button">Sound: on (M)</button>
+<div id="hint"></div>
+<div id="err">This scene needs WebGL, which this browser has switched off.</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+'use strict';
+const W = 640, H = 384;
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const canvas = $('c');
+
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+} catch (e) {
+  $('err').style.display = 'flex';
+  return;
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x06070b);
+const camera = new THREE.PerspectiveCamera(55, 1, 0.05, 40);
+const BASE_POS = new THREE.Vector3(0, 1.3, 0.95);
+camera.position.copy(BASE_POS);
+
+/* ---------- helpers ---------- */
+function canvasTex(w, h, mip) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  const t = new THREE.CanvasTexture(c);
+  t.encoding = THREE.sRGBEncoding;
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  if (!mip) { t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; }
+  return { c, x, t };
+}
+const M = (c, r = 0.85, m = 0) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
+function box(w, h, d, mat, x, y, z, parent = scene, cast = true) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  m.castShadow = cast; m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function cyl(rt, rb, h, mat, x, y, z, parent = scene, seg = 24) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
+  m.position.set(x, y, z);
+  m.castShadow = true; m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function rr(x, px, py, w, h, r) {
+  x.beginPath();
+  x.moveTo(px + r, py);
+  x.arcTo(px + w, py, px + w, py + h, r);
+  x.arcTo(px + w, py + h, px, py + h, r);
+  x.arcTo(px, py + h, px, py, r);
+  x.arcTo(px, py, px + w, py, r);
+  x.closePath();
+}
+
+/* ---------- room ---------- */
+const room = new THREE.Mesh(
+  new THREE.BoxGeometry(6, 3, 5),
+  new THREE.MeshStandardMaterial({ color: 0x20242f, roughness: 0.95, side: THREE.BackSide })
+);
+room.position.set(0, 1.5, 1.4);
+room.receiveShadow = true;
+scene.add(room);
+
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(6, 5), M(0x191b22, 0.9));
+floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0.002, 1.4); floor.receiveShadow = true;
+scene.add(floor);
+const rug = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 2.0), M(0x2d3252, 1));
+rug.rotation.x = -Math.PI / 2; rug.position.set(0, 0.004, 0.5); rug.receiveShadow = true;
+scene.add(rug);
+
+// night window on the left wall
+const city = canvasTex(512, 352, true);
+(function drawCity() {
+  const x = city.x;
+  const g = x.createLinearGradient(0, 0, 0, 352);
+  g.addColorStop(0, '#0a1030'); g.addColorStop(0.7, '#2b2250'); g.addColorStop(1, '#5a3a66');
+  x.fillStyle = g; x.fillRect(0, 0, 512, 352);
+  for (let i = 0; i < 70; i++) {
+    x.fillStyle = `rgba(255,255,255,${0.2 + Math.random() * 0.6})`;
+    x.fillRect(Math.random() * 512, Math.random() * 170, 1.5, 1.5);
+  }
+  x.fillStyle = '#f2ecd0'; x.beginPath(); x.arc(400, 70, 20, 0, 7); x.fill();
+  x.fillStyle = '#0a1030'; x.beginPath(); x.arc(410, 64, 18, 0, 7); x.fill();
+  let px = -10;
+  while (px < 512) {
+    const bw = 30 + Math.random() * 50, bh = 70 + Math.random() * 150;
+    x.fillStyle = '#0d0f1d'; x.fillRect(px, 352 - bh, bw, bh);
+    for (let wy = 352 - bh + 8; wy < 346; wy += 12)
+      for (let wx = px + 5; wx < px + bw - 6; wx += 10)
+        if (Math.random() < 0.38) { x.fillStyle = Math.random() < 0.8 ? '#ffd27a' : '#8fd0ff'; x.fillRect(wx, wy, 5, 6); }
+    px += bw + 2;
+  }
+  city.t.needsUpdate = true;
+})();
+const win = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.17), new THREE.MeshBasicMaterial({ map: city.t }));
+win.rotation.y = Math.PI / 2; win.position.set(-2.985, 1.65, 0.1);
+scene.add(win);
+const fm = M(0x14161d, 0.6);
+box(0.05, 0.05, 1.8, fm, -2.97, 2.25, 0.1); box(0.05, 0.05, 1.8, fm, -2.97, 1.07, 0.1);
+box(0.05, 1.22, 0.05, fm, -2.97, 1.65, -0.78); box(0.05, 1.22, 0.05, fm, -2.97, 1.65, 0.98);
+box(0.05, 1.22, 0.03, fm, -2.97, 1.65, 0.1);
+box(0.18, 0.04, 1.95, M(0x30343f), -2.9, 1.04, 0.1);
+const winLight = new THREE.PointLight(0x7a6cff, 0.55, 5, 2);
+winLight.position.set(-2.3, 1.6, 0.1); scene.add(winLight);
+
+// posters + shelf on the back wall
+function poster(x, y, pal, rot) {
+  const p = canvasTex(300, 420, true);
+  const c = p.x;
+  c.fillStyle = pal[0]; c.fillRect(0, 0, 300, 420);
+  for (let i = 0; i < 9; i++) {
+    c.fillStyle = pal[1 + (i % (pal.length - 1))];
+    const k = Math.random();
+    if (k < 0.4) { c.beginPath(); c.arc(40 + Math.random() * 220, 40 + Math.random() * 340, 20 + Math.random() * 70, 0, 7); c.fill(); }
+    else if (k < 0.75) c.fillRect(Math.random() * 220, Math.random() * 340, 30 + Math.random() * 120, 20 + Math.random() * 120);
+    else { c.beginPath(); const bx = Math.random() * 240, by = Math.random() * 340; c.moveTo(bx, by + 100); c.lineTo(bx + 50, by); c.lineTo(bx + 100, by + 100); c.fill(); }
+  }
+  c.fillStyle = 'rgba(255,255,255,.9)'; c.fillRect(24, 372, 120, 6); c.fillRect(24, 386, 70, 6);
+  p.t.needsUpdate = true;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.7), new THREE.MeshStandardMaterial({ map: p.t, roughness: 0.8 }));
+  m.position.set(x, y, -1.09); m.rotation.z = rot; m.receiveShadow = true; scene.add(m);
+  box(0.54, 0.74, 0.01, M(0x101218), x, y, -1.1, scene, false).rotation.z = rot;
+}
+poster(-1.5, 1.7, ['#f2e9dc', '#e4572e', '#17bebb', '#ffc914', '#2e282a'], -0.02);
+poster(-0.85, 1.65, ['#1d3557', '#e63946', '#f1faee', '#a8dadc'], 0.03);
+poster(1.55, 1.72, ['#2b2d42', '#ef233c', '#edf2f4', '#8d99ae'], 0.015);
+box(2.4, 0.04, 0.26, M(0x5a3d28, 0.7), 0.1, 2.2, -0.97);
+const bookCols = [0xc0392b, 0x2980b9, 0xd4a017, 0x27ae60, 0x8e44ad, 0xe67e22, 0x16a085];
+for (let i = 0; i < 9; i++) {
+  const h = 0.2 + Math.random() * 0.1;
+  box(0.04 + Math.random() * 0.02, h, 0.18, M(bookCols[i % 7], 0.8), -0.85 + i * 0.065, 2.22 + h / 2, -0.97);
+}
+cyl(0.05, 0.04, 0.08, M(0xb5651d), 0.9, 2.26, -0.97);
+for (let i = 0; i < 5; i++) {
+  const l = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), M(0x2e8b57));
+  l.scale.set(1, 1.5, 0.6); l.position.set(0.9 + Math.sin(i * 1.3) * 0.04, 2.36 + (i % 3) * 0.02, -0.97 + Math.cos(i * 1.3) * 0.03);
+  l.rotation.z = Math.sin(i * 2) * 0.6; scene.add(l);
+}
+
+// floor plant
+cyl(0.16, 0.12, 0.3, M(0xb5651d, 0.9), 2.2, 0.15, -0.5);
+for (let i = 0; i < 8; i++) {
+  const l = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), M(0x2f8a57, 0.8));
+  l.scale.set(0.35, 1.6, 0.18);
+  const a = i / 8 * Math.PI * 2;
+  l.position.set(2.2 + Math.cos(a) * 0.14, 0.62, -0.5 + Math.sin(a) * 0.14);
+  l.rotation.set(Math.sin(a) * 0.5, -a, -Math.cos(a) * 0.5);
+  l.castShadow = true; scene.add(l);
+}
+
+/* ---------- desk ---------- */
+const wood = M(0x7a5538, 0.55), woodD = M(0x5b3f2a, 0.7);
+box(3.0, 0.05, 1.2, wood, 0, 0.745, -0.2);
+box(0.05, 0.72, 1.1, woodD, -1.45, 0.36, -0.2);
+box(0.05, 0.72, 1.1, woodD, 1.45, 0.36, -0.2);
+box(2.9, 0.4, 0.03, woodD, 0, 0.5, -0.76);
+box(1.4, 0.004, 0.5, M(0x15171e, 0.95), 0, 0.772, 0.1, scene, false);
+
+/* ---------- screens ---------- */
+const L = canvasTex(W, H), R = canvasTex(W, H);
+const screens = {};
+function makeMonitor(id, x, rot, tex) {
+  const g = new THREE.Group();
+  g.position.set(x, 0.77, -0.45); g.rotation.y = rot; scene.add(g);
+  const dark = M(0x0d0e12, 0.45, 0.35);
+  box(0.34, 0.02, 0.2, dark, 0, 0.01, 0.0, g);
+  box(0.06, 0.24, 0.035, dark, 0, 0.12, -0.04, g);
+  box(1.09, 0.66, 0.045, dark, 0, 0.52, 0, g);
+  box(0.9, 0.5, 0.06, dark, 0, 0.52, -0.05, g);
+  const scr = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 0.62), new THREE.MeshBasicMaterial({ map: tex.t }));
+  scr.position.set(0, 0.52, 0.0235);
+  g.add(scr);
+  screens[id] = { mesh: scr, rot };
+  const light = new THREE.PointLight(id === 'left' ? 0x6a9bff : 0x59ffb0, 0.85, 3, 2);
+  light.position.set(Math.sin(rot) * 0.5, 0.55, 0.5);
+  g.add(light);
+  return g;
+}
+makeMonitor('left', -0.58, 0.3, L);
+makeMonitor('right', 0.58, -0.3, R);
+
+/* ---------- keyboard ---------- */
+const KB = canvasTex(560, 200, true);
+const keys = [];
+(function layout() {
+  const rows = [['1234567890', 0], ['QWERTYUIOP', 14], ['ASDFGHJKL', 24], ['ZXCVBNM', 40]];
+  const unit = 38; let y = 10;
+  rows.forEach(([s, off]) => {
+    [...s].forEach((ch, i) => {
+      keys.push({ label: ch, code: (/\d/.test(ch) ? 'Digit' : 'Key') + ch, x: 12 + off + i * unit, y, w: 34, h: 34 });
+    });
+    y += unit;
+  });
+  keys.push({ label: '', code: 'Space', x: 12 + 90, y, w: unit * 6 - 4, h: 34 });
+  keys.push({ label: '▲', code: 'ArrowUp', x: 458, y: 86, w: 34, h: 34 });
+  keys.push({ label: '◀', code: 'ArrowLeft', x: 420, y: 124, w: 34, h: 34 });
+  keys.push({ label: '▼', code: 'ArrowDown', x: 458, y: 124, w: 34, h: 34 });
+  keys.push({ label: '▶', code: 'ArrowRight', x: 496, y: 124, w: 34, h: 34 });
+})();
+const pressed = new Set();
+function drawKeyboard() {
+  const x = KB.x;
+  x.fillStyle = '#1b1d25'; x.fillRect(0, 0, 560, 200);
+  x.font = 'bold 14px monospace'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  keys.forEach(k => {
+    const on = pressed.has(k.code);
+    rr(x, k.x, k.y, k.w, k.h, 5);
+    if (on) { x.shadowColor = '#59ffb0'; x.shadowBlur = 12; x.fillStyle = '#59ffb0'; }
+    else { x.shadowBlur = 0; x.fillStyle = '#2c303c'; }
+    x.fill(); x.shadowBlur = 0;
+    x.fillStyle = on ? '#04140b' : '#9aa3b8';
+    x.fillText(k.label, k.x + k.w / 2, k.y + k.h / 2 + 1);
+  });
+  KB.t.needsUpdate = true;
+}
+drawKeyboard();
+const kbGroup = new THREE.Group(); kbGroup.position.set(0, 0.782, 0.16); scene.add(kbGroup);
+box(0.58, 0.02, 0.22, M(0x14161c, 0.6, 0.2), 0, 0, 0, kbGroup);
+const kbTop = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.2), new THREE.MeshStandardMaterial({ map: KB.t, roughness: 0.6 }));
+kbTop.rotation.x = -Math.PI / 2; kbTop.position.y = 0.0102; kbTop.receiveShadow = true;
+kbGroup.add(kbTop);
+box(0.062, 0.03, 0.105, M(0x14161c, 0.5, 0.2), 0.5, 0.787, 0.17);
+
+/* ---------- mug + steam ---------- */
+const mug = M(0xe8e2d4, 0.35);
+cyl(0.045, 0.04, 0.095, mug, -0.78, 0.8175, 0.16);
+cyl(0.039, 0.039, 0.004, M(0x3a2216, 0.3), -0.78, 0.863, 0.16);
+const handle = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.007, 8, 16, Math.PI), mug);
+handle.position.set(-0.738, 0.82, 0.16); handle.rotation.z = -Math.PI / 2; handle.castShadow = true; scene.add(handle);
+const steamTex = (() => {
+  const t = canvasTex(64, 64, false);
+  const g = t.x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,.7)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  t.x.fillStyle = g; t.x.fillRect(0, 0, 64, 64); t.t.needsUpdate = true; return t.t;
+})();
+const steam = [];
+for (let i = 0; i < 9; i++) {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: steamTex, transparent: true, depthWrite: false, opacity: 0 }));
+  s.userData.phase = i / 9; scene.add(s); steam.push(s);
+}
+
+/* ---------- desk lamp ---------- */
+const metal = M(0x23262f, 0.4, 0.6);
+cyl(0.09, 0.1, 0.02, metal, 1.25, 0.78, -0.45);
+cyl(0.01, 0.01, 0.46, metal, 1.25, 1.0, -0.45);
+const arm = cyl(0.01, 0.01, 0.34, metal, 1.08, 1.23, -0.45); arm.rotation.z = Math.PI / 2;
+const shade = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.12, 20, 1, true), new THREE.MeshStandardMaterial({ color: 0xe0b060, roughness: 0.5, side: THREE.DoubleSide }));
+shade.position.set(0.91, 1.19, -0.45); shade.castShadow = true; scene.add(shade);
+const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 10), new THREE.MeshBasicMaterial({ color: 0xfff2c8 }));
+bulb.position.set(0.91, 1.14, -0.45); scene.add(bulb);
+const lamp = new THREE.SpotLight(0xffd9a0, 1.5, 5, 0.65, 0.6, 1.5);
+lamp.position.set(0.91, 1.15, -0.45);
+lamp.target.position.set(0.15, 0.78, 0.1);
+lamp.castShadow = true; lamp.shadow.mapSize.set(1024, 1024); lamp.shadow.bias = -0.0008;
+scene.add(lamp, lamp.target);
+
+scene.add(new THREE.AmbientLight(0x4a5270, 0.28));
+scene.add(new THREE.HemisphereLight(0x6a78b0, 0x221a14, 0.12));
+
+/* ---------- audio ---------- */
+let ac = null, muted = false;
+function audioInit() { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); } catch (e) {} }
+function beep(f = 440, d = 0.08, type = 'square', v = 0.035, slide = 0) {
+  if (muted || !ac) return;
+  try {
+    const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+    o.type = type; o.frequency.setValueAtTime(f, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f + slide), t + d);
+    g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + d);
+  } catch (e) {}
+}
+function setMute(m) { muted = m; $('mute').textContent = 'Sound: ' + (m ? 'off' : 'on') + ' (M)'; }
+$('mute').addEventListener('click', e => { audioInit(); setMute(!muted); e.currentTarget.blur(); });
+
+/* ---------- terminal log ---------- */
+const logs = [];
+function pad(n) { return String(n).padStart(2, '0'); }
+function stamp() { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
+function log(msg, col = '#9aa3b8') { logs.push({ t: stamp(), msg, col }); if (logs.length > 40) logs.shift(); }
+log('$ node snake.js', '#e6edf7');
+log('screen 2 attached. waiting for player...', '#7a8299');
+
+/* ---------- snake ---------- */
+const COLS = 32, ROWS = 18, CELL = 20, OY = 24;
+let best = 0;
+try { best = parseInt(localStorage.getItem('twoscreens.best') || '0', 10) || 0; } catch (e) {}
+let snake, dir, queue, food, score, state = 'ready', acc = 0, flash = 0;
+function reset() {
+  snake = [{ x: 16, y: 9 }, { x: 15, y: 9 }, { x: 14, y: 9 }];
+  dir = { x: 1, y: 0 }; queue = []; score = 0; placeFood();
+}
+function placeFood() {
+  let p;
+  do { p = { x: (Math.random() * COLS) | 0, y: (Math.random() * ROWS) | 0 }; }
+  while (snake.some(s => s.x === p.x && s.y === p.y));
+  food = p;
+}
+function startGame() {
+  reset(); state = 'play'; acc = 0;
+  log('game started', '#59ffb0'); beep(520, 0.1, 'square', 0.03, 300);
+}
+function steer(dx, dy) {
+  audioInit();
+  if (state === 'ready' || state === 'over') { startGame(); }
+  if (state === 'paused') state = 'play';
+  const last = queue.length ? queue[queue.length - 1] : dir;
+  if ((dx === -last.x && dy === -last.y) || (dx === last.x && dy === last.y)) return;
+  if (queue.length < 2) queue.push({ x: dx, y: dy });
+}
+function step() {
+  if (queue.length) dir = queue.shift();
+  const h = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+  const dead = h.x < 0 || h.y < 0 || h.x >= COLS || h.y >= ROWS || snake.some((s, i) => i < snake.length - 1 && s.x === h.x && s.y === h.y);
+  if (dead) {
+    state = 'over'; flash = 1;
+    log(`ERR collision at (${clamp(h.x, 0, COLS - 1)},${clamp(h.y, 0, ROWS - 1)}) score=${score}`, '#ff6b6b');
+    if (score > best) {
+      best = score; log('new best score!', '#ffd166');
+      try { localStorage.setItem('twoscreens.best', String(best)); } catch (e) {}
+    }
+    beep(220, 0.35, 'sawtooth', 0.04, -170);
+    return;
+  }
+  snake.unshift(h);
+  if (h.x === food.x && h.y === food.y) {
+    score += 10; placeFood();
+    log(`food eaten +10 (length ${snake.length})`, '#8fd0ff');
+    beep(760 + Math.min(snake.length * 12, 500), 0.07, 'square', 0.03);
+  } else snake.pop();
+}
+reset();
+
+function crt(x) {
+  x.shadowBlur = 0;
+  x.fillStyle = 'rgba(0,0,0,0.13)';
+  for (let y = 0; y < H; y += 3) x.fillRect(0, y, W, 1);
+  const g = x.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, H * 0.98);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.5)');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+}
+function centerText(x, s, y, size, col) {
+  x.font = `bold ${size}px monospace`; x.fillStyle = col; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(s, W / 2, y);
+}
+function drawSnake(t) {
+  const x = R.x;
+  x.textBaseline = 'middle'; x.textAlign = 'left';
+  x.fillStyle = flash > 0 ? `rgb(${20 + flash * 90},20,20)` : '#04130c'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#0a2c1b'; x.fillRect(0, 0, W, OY);
+  x.font = 'bold 13px monospace'; x.fillStyle = '#59ffb0';
+  x.fillText('SNAKE.EXE', 10, OY / 2);
+  x.textAlign = 'right'; x.fillText(`SCORE ${String(score).padStart(4, '0')}   BEST ${String(best).padStart(4, '0')}`, W - 10, OY / 2);
+  x.fillStyle = 'rgba(89,255,176,0.1)';
+  for (let gx = 0; gx < COLS; gx++) for (let gy = 0; gy < ROWS; gy++) x.fillRect(gx * CELL + CELL / 2 - 1, OY + gy * CELL + CELL / 2 - 1, 2, 2);
+  // food
+  const p = 0.75 + 0.25 * Math.sin(t * 7);
+  x.shadowColor = '#ff4d8d'; x.shadowBlur = 14; x.fillStyle = '#ff4d8d';
+  x.beginPath(); x.arc(food.x * CELL + CELL / 2, OY + food.y * CELL + CELL / 2, 6.5 * p, 0, 7); x.fill();
+  // snake
+  x.shadowColor = '#3dffa0'; x.shadowBlur = 8;
+  const n = snake.length;
+  snake.forEach((s, i) => {
+    const k = n > 1 ? i / (n - 1) : 0;
+    x.fillStyle = `rgb(${Math.round(190 - 160 * k)},${Math.round(255 - 90 * k)},${Math.round(215 - 110 * k)})`;
+    x.fillRect(s.x * CELL + 1, OY + s.y * CELL + 1, CELL - 2, CELL - 2);
+  });
+  x.shadowBlur = 0;
+  if (snake[0]) { // eyes
+    x.fillStyle = '#04130c';
+    const hx = snake[0].x * CELL + CELL / 2, hy = OY + snake[0].y * CELL + CELL / 2;
+    const ex = dir.y !== 0 ? 4 : 0, ey = dir.x !== 0 ? 4 : 0;
+    x.fillRect(hx + dir.x * 3 - ex - 1, hy + dir.y * 3 - ey - 1, 3, 3);
+    x.fillRect(hx + dir.x * 3 + ex - 1, hy + dir.y * 3 + ey - 1, 3, 3);
+  }
+  if (state !== 'play') {
+    x.fillStyle = 'rgba(2,10,6,0.72)'; x.fillRect(120, 120, 400, 150);
+    x.strokeStyle = '#59ffb0'; x.lineWidth = 2; x.strokeRect(120, 120, 400, 150);
+    if (state === 'ready') {
+      centerText(x, 'SNAKE', 160, 34, '#59ffb0');
+      centerText(x, 'press an arrow key or W A S D', 205, 15, '#cfffe5');
+      centerText(x, 'or click this screen', 232, 13, '#6fae92');
+    } else if (state === 'over') {
+      centerText(x, 'GAME OVER', 158, 32, '#ff6b6b');
+      centerText(x, `score ${score}`, 198, 18, '#cfffe5');
+      centerText(x, 'space / arrow key / click to retry', 238, 13, '#6fae92');
+    } else {
+      centerText(x, 'PAUSED', 180, 32, '#ffd166');
+      centerText(x, 'space or any arrow to resume', 226, 13, '#6fae92');
+    }
+  }
+  crt(x);
+  R.t.needsUpdate = true;
+}
+
+/* ---------- editor screen ---------- */
+const CODE = [
+  '// snake.js: built at 2am, definitely fine',
+  'const grid = { cols: 32, rows: 18 };',
+  'let snake = [{ x: 16, y: 9 }];',
+  'let dir = { x: 1, y: 0 };',
+  '',
+  'function tick() {',
+  '  const head = move(snake[0], dir);',
+  '  if (hitsWall(head) || hitsSelf(head)) {',
+  '    return gameOver();',
+  '  }',
+  '  snake.unshift(head);',
+  '  if (eatsFood(head)) score += 10;',
+  '  else snake.pop();',
+  '}',
+  '',
+  'setInterval(tick, 110); // ship it'
+];
+const TOTAL = CODE.reduce((a, l) => a + l.length + 1, 0);
+const KW = new Set(['const', 'let', 'function', 'if', 'return', 'else']);
+let typeT = 0;
+function drawTokens(x, s, px, py, cw) {
+  const re = /(\/\/.*)|("[^"]*")|(\b\d+\b)|([A-Za-z_]\w*)|(\s+)|(.)/g;
+  let m;
+  while ((m = re.exec(s))) {
+    const tok = m[0]; let col = '#89ddff';
+    if (m[1]) col = '#5c6a85';
+    else if (m[2]) col = '#c3e88d';
+    else if (m[3]) col = '#f78c6c';
+    else if (m[4]) col = KW.has(tok) ? '#c792ea' : (s[re.lastIndex] === '(' ? '#82aaff' : '#d6deeb');
+    else if (m[5]) { px += tok.length * cw; continue; }
+    x.fillStyle = col; x.fillText(tok, px, py); px += tok.length * cw;
+  }
+}
+function drawEditor(t, dt) {
+  const x = E.x;
+  x.textAlign = 'left'; x.textBaseline = 'middle';
+  x.fillStyle = '#1b1e27'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#12141b'; x.fillRect(0, 0, W, 24);
+  ['#ff5f56', '#ffbd2e', '#27c93f'].forEach((c, i) => { x.fillStyle = c; x.beginPath(); x.arc(14 + i * 16, 12, 4.5, 0, 7); x.fill(); });
+  x.font = '12px monospace'; x.fillStyle = '#8a90a6'; x.textAlign = 'center';
+  x.fillText('snake.js — desk-game', W / 2, 12);
+  x.textAlign = 'left';
+  // editor pane
+  x.fillStyle = '#171a22'; x.fillRect(0, 24, 40, 232);
+  x.font = '13px monospace';
+  const cw = x.measureText('M').width, lh = 17;
+  typeT += dt;
+  let n = Math.floor(typeT * 30);
+  if (n > TOTAL + 110) { typeT = 0; n = 0; }
+  let remaining = n, curLine = 0, curCol = 0;
+  for (let i = 0; i < CODE.length; i++) {
+    const y = 24 + 14 + i * lh;
+    x.fillStyle = '#4a5068'; x.textAlign = 'right'; x.fillText(String(i + 1), 30, y); x.textAlign = 'left';
+    if (remaining < 0) continue;
+    const full = CODE[i];
+    const shown = full.slice(0, Math.max(0, Math.min(full.length, remaining)));
+    drawTokens(x, shown, 50, y, cw);
+    if (remaining <= full.length) { curLine = i; curCol = shown.length; remaining = -1; }
+    else remaining -= full.length + 1;
+  }
+  if (remaining >= 0) { curLine = CODE.length - 1; curCol = CODE[curLine].length; }
+  if (Math.floor(t * 2) % 2 === 0) { x.fillStyle = '#ffcc66'; x.fillRect(50 + curCol * cw, 24 + 6 + curLine * lh, 2, 15); }
+  // terminal
+  x.fillStyle = '#0e1016'; x.fillRect(0, 258, W, 102);
+  x.fillStyle = '#2a2e3b'; x.fillRect(0, 256, W, 2);
+  x.font = 'bold 10px monospace'; x.fillStyle = '#5c6a85'; x.fillText('TERMINAL', 10, 268);
+  x.font = '12px monospace';
+  const shownLogs = logs.slice(-5);
+  shownLogs.forEach((l, i) => {
+    const y = 285 + i * 15;
+    x.fillStyle = '#4a5068'; x.fillText(l.t, 10, y);
+    x.fillStyle = l.col; x.fillText(l.msg, 78, y);
+  });
+  // status bar
+  x.fillStyle = state === 'over' ? '#a83232' : '#3b5bdb'; x.fillRect(0, 360, W, 24);
+  x.font = '11px monospace'; x.fillStyle = '#ffffff'; x.textAlign = 'left';
+  const label = state === 'play' ? 'LIVE' : state === 'over' ? 'CRASHED' : state === 'paused' ? 'PAUSED' : 'IDLE';
+  x.fillText(`● ${label}   score ${score}   best ${best}   len ${snake.length}`, 10, 372);
+  x.textAlign = 'right'; x.fillText(`JavaScript   ${stamp()}`, W - 10, 372);
+  crt(x);
+  E.t.needsUpdate = true;
+}
+const E = L;
+
+/* ---------- camera + input ---------- */
+let focus = null, focusDist = 0.8;
+const mouse = { x: 0, y: 0 };
+let yaw = 0, pitch = 0;
+const tmpCam = new THREE.PerspectiveCamera();
+const sp = new THREE.Vector3(), cp = new THREE.Vector3(), tgt = new THREE.Vector3();
+const ray = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  const aspect = w / h, tanV = Math.tan(THREE.MathUtils.degToRad(27.5));
+  focusDist = Math.max(0.8, (0.525 * 1.12) / (tanV * aspect), (0.31 * 1.12) / tanV);
+}
+window.addEventListener('resize', resize); resize();
+
+function updateCamera(dt, t) {
+  if (focus) {
+    const s = screens[focus];
+    s.mesh.getWorldPosition(sp);
+    const nx = Math.sin(s.rot), nz = Math.cos(s.rot);
+    cp.set(sp.x + nx * focusDist + nz * mouse.x * 0.05, sp.y + mouse.y * 0.03, sp.z + nz * focusDist - nx * mouse.x * 0.05);
+    tgt.copy(sp);
+  } else {
+    yaw += (mouse.x * 0.85 - yaw) * Math.min(1, dt * 4);
+    pitch += (-0.15 + mouse.y * 0.3 - pitch) * Math.min(1, dt * 4);
+    cp.copy(BASE_POS); cp.y += Math.sin(t * 0.9) * 0.004; cp.x += Math.sin(t * 0.6) * 0.003;
+    const cpitch = Math.cos(pitch);
+    tgt.set(cp.x + Math.sin(yaw) * cpitch * 3, cp.y + Math.sin(pitch) * 3, cp.z - Math.cos(yaw) * cpitch * 3);
+  }
+  tmpCam.position.copy(cp); tmpCam.lookAt(tgt);
+  const k = 1 - Math.exp(-dt * 6);
+  camera.position.lerp(cp, k);
+  camera.quaternion.slerp(tmpCam.quaternion, k);
+}
+
+function pick() {
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObjects([screens.left.mesh, screens.right.mesh], false)[0];
+  if (!hit) return null;
+  return hit.object === screens.left.mesh ? 'left' : 'right';
+}
+const hint = $('hint');
+function setHint() {
+  hint.textContent = focus === 'right' ? 'Arrows / WASD to steer · Space to pause · Esc to lean back'
+    : focus === 'left' ? 'Esc to lean back · press 2 for the game screen'
+    : 'Move the mouse to look · click a monitor (or press 1 / 2) to lean in · arrows / WASD play Snake';
+}
+setHint();
+function setFocus(f) { focus = f; setHint(); }
+
+function setMouse(e) {
+  mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+  mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  ndc.set(mouse.x, mouse.y);
+}
+let down = null;
+canvas.addEventListener('pointermove', e => {
+  setMouse(e);
+  const h = pick();
+  canvas.style.cursor = (h && h !== focus) ? 'pointer' : (focus ? 'zoom-out' : 'default');
+  if (h && h === focus) canvas.style.cursor = 'default';
+});
+canvas.addEventListener('pointerdown', e => { audioInit(); setMouse(e); down = { x: e.clientX, y: e.clientY }; });
+canvas.addEventListener('pointerup', e => {
+  if (!down) return;
+  const dx = e.clientX - down.x, dy = e.clientY - down.y; down = null;
+  if (Math.hypot(dx, dy) > 30 && focus === 'right') {
+    if (Math.abs(dx) > Math.abs(dy)) steer(Math.sign(dx), 0); else steer(0, Math.sign(dy));
+    return;
+  }
+  setMouse(e);
+  const h = pick();
+  if (h) {
+    if (focus !== h) setFocus(h);
+    else if (h === 'right' && (state === 'ready' || state === 'over')) startGame();
+  } else setFocus(null);
+});
+
+const DIRS = { ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1], ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0] };
+window.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!pressed.has(e.code)) { pressed.add(e.code); drawKeyboard(); }
+  const d = DIRS[e.code];
+  if (d) { e.preventDefault(); steer(d[0], d[1]); return; }
+  if (e.code === 'Space') {
+    e.preventDefault(); audioInit();
+    if (state === 'play') { state = 'paused'; log('paused', '#ffd166'); }
+    else if (state === 'paused') state = 'play';
+    else startGame();
+  } else if (e.code === 'Escape' || e.code === 'Digit0') setFocus(null);
+  else if (e.code === 'Digit1') setFocus('left');
+  else if (e.code === 'Digit2') setFocus('right');
+  else if (e.code === 'KeyM') setMute(!muted);
+  else if (e.code === 'KeyP' && state === 'play') { state = 'paused'; log('paused', '#ffd166'); }
+});
+window.addEventListener('keyup', e => { if (pressed.delete(e.code)) drawKeyboard(); });
+window.addEventListener('blur', () => { pressed.clear(); drawKeyboard(); if (state === 'play') state = 'paused'; });
+
+/* ---------- loop ---------- */
+let last = performance.now(), time = 0, hintT = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
+  if (state === 'play') {
+    acc += dt * 1000;
+    const tick = Math.max(62, 118 - snake.length * 1.4);
+    while (acc >= tick && state === 'play') { acc -= tick; step(); }
+  }
+  flash = Math.max(0, flash - dt * 2.5);
+  drawSnake(time); drawEditor(time, dt);
+  steam.forEach(s => {
+    const k = (time * 0.18 + s.userData.phase) % 1;
+    s.position.set(-0.78 + Math.sin(k * 8 + s.userData.phase * 20) * 0.012, 0.87 + k * 0.28, 0.16);
+    s.scale.setScalar(0.03 + k * 0.08);
+    s.material.opacity = Math.sin(k * Math.PI) * 0.35;
+  });
+  updateCamera(dt, time);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__desk = { get focus() { return focus; }, setFocus, steer, startGame, get state() { return state; }, get score() { return score; } };
+})();
+</script>
+</body>
+</html>
