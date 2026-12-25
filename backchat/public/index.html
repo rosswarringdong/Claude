@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Backchat</title>
+<meta name="description" content="A party game of daft answers and ruthless voting. Join from any phone with a four-letter code.">
+<meta property="og:title" content="Come and play Backchat">
+<meta property="og:description" content="Daft answers, ruthless voting. No app, no account.">
+<meta name="theme-color" content="#A9DDF3">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/display.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body data-sky="day">
+<div class="scenery" aria-hidden="true">
+  <div class="orb"></div>
+  <svg class="hills" viewBox="0 0 1200 260" preserveAspectRatio="none">
+    <path class="far" d="M0 130 C160 40 300 60 460 120 S780 30 930 90 S1120 130 1200 80 V260 H0Z"/>
+    <path class="near" d="M0 190 C200 110 380 200 600 170 S980 120 1200 190 V260 H0Z"/>
+  </svg>
+</div>
+<header id="bar"></header>
+<main id="main"></main>
+<footer id="wire"></footer>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>Backchat needs JavaScript switched on.</noscript>
+<script src="/qrcode.js"></script>
+<script src="/birds.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

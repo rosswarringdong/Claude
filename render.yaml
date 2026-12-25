@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: backchat
+    runtime: node
+    plan: free
+    autoDeployTrigger: "off" # a redeploy would end any game in progress
+    rootDir: backchat
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
